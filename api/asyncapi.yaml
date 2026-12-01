@@ -87,7 +87,7 @@ components:
     summaryUpdated:
       name: summary.updated
       title: Resumo atualizado
-      summary: Contagem de emojis para as janelas de 30 s, 1 min e 5 min.
+      summary: Contagem de emojis para as janelas de 30 s, 1 min e 5 min. Enviado quando a contagem muda, inclusive quando reações saem da janela.
       payload:
         type: object
         required: [type, windows]

@@ -2,6 +2,7 @@ package room
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ type Service struct {
 	expiringWarned   map[string]bool
 	lastSummarySent  map[string]time.Time
 	pendingSummaries map[string]clock.Timer
+	lastSummaryState map[string]string
 }
 
 func NewService(
@@ -52,6 +54,7 @@ func NewService(
 		expiringWarned:    make(map[string]bool),
 		lastSummarySent:   make(map[string]time.Time),
 		pendingSummaries:  make(map[string]clock.Timer),
+		lastSummaryState:  make(map[string]string),
 	}
 
 	return svc
@@ -534,6 +537,9 @@ func (s *Service) Tick(ctx context.Context) {
 				continue
 			}
 
+			// Reações antigas saem das janelas sem nova reação: reenvia o resumo (RF-020).
+			s.refreshExpiredSummary(r, now)
+
 			// Warning at <= 60 seconds
 			secondsLeft := int(r.ExpiresAt.Sub(now).Seconds())
 			if secondsLeft <= 60 && secondsLeft > 0 {
@@ -602,10 +608,43 @@ func (s *Service) sendSummaryUpdatedLocked(code string, palette []string, create
 	}
 
 	windows := summary.CalculateRealtimeWindows(summaryReactions, palette, createdAt, now)
+	s.lastSummaryState[code] = summaryState(windows)
 	_ = s.wsHub.Broadcast(code, ws.SummaryUpdatedEvent{
 		Type:    ws.EventSummaryUpdated,
 		Windows: windows,
 	})
+}
+
+// refreshExpiredSummary envia summary.updated quando as janelas mudam com o passar do tempo.
+func (s *Service) refreshExpiredSummary(r *store.RoomEntity, now time.Time) {
+	s.mu.Lock()
+	last, sent := s.lastSummaryState[r.Code]
+	s.mu.Unlock()
+	if !sent {
+		return
+	}
+
+	reactions := make([]summary.Reaction, len(r.Reactions))
+	for i, reaction := range r.Reactions {
+		reactions[i] = summary.Reaction{Emoji: reaction.Emoji, At: reaction.At}
+	}
+	windows := summary.CalculateRealtimeWindows(reactions, r.AllowedEmojis, r.CreatedAt, now)
+	if summaryState(windows) != last {
+		s.triggerThrottledSummary(r.Code, r.AllowedEmojis, r.CreatedAt)
+	}
+}
+
+// summaryState resume as contagens das janelas, sem os horários from e to.
+func summaryState(windows map[string]gen.Summary) string {
+	var b strings.Builder
+	for _, w := range []string{"30s", "1m", "5m"} {
+		b.WriteString(w)
+		for _, item := range windows[w].Ranking {
+			fmt.Fprintf(&b, "|%s=%d", item.Emoji, item.Count)
+		}
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 func toRoomModel(r *store.RoomEntity) gen.Room {
